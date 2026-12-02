@@ -10,17 +10,20 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { boardDir, buildData, clip, findTranscript, listSessions, normalizeLabel, projectDirs, projectsDir, readHidden, readLabels, sessionFile, validSession, writeHidden, writeLabels } from './core.mjs'
 import { inspectSession, stopSession } from './procs.mjs'
+import { createSampler } from './sys.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const HELP = `사용법: node board.mjs [--session <id>] [--transcript <파일>] [--format html|text|json]
                      [--out <파일>] [--open] [--window <토큰수>]
-                     [--serve] [--project [작업 경로]] [--port <번호>] [--ttl <분>]
+                     [--serve] [--project [작업 경로]] [--port <번호>] [--ttl <분>] [--detach]
 
   --serve     실시간 보드. 127.0.0.1 에서만 열리고 주소에 든 열쇠가 있어야 접근된다.
               세션이 진행되는 대로 화면이 갱신되고, 파일 열기와 로컬 주소 생존 확인이 된다.
   --project   --serve 와 함께 쓰면 프로젝트 보드. 서버 하나, 탭 하나로 그 프로젝트의 세션들을 골라 본다.
               작업 경로를 빼면 --session 이 든 프로젝트, 그것도 없으면 지금 폴더의 프로젝트다.
-              같은 프로젝트 보드가 이미 떠 있으면 새로 띄우지 않고 그 주소를 알려 준다.`
+              같은 프로젝트 보드가 이미 떠 있으면 새로 띄우지 않고 그 주소를 알려 준다.
+  --detach    --serve 와 함께 쓰면 서버를 따로 떨어진 프로세스로 띄우고 주소만 찍은 뒤 바로 끝난다.
+              띄운 셸이나 Claude 세션이 끝나도 보드는 꺼지지 않고, --ttl 동안 접속이 없을 때만 꺼진다.`
 
 function parseArgs(argv) {
   const opt = { format: 'html', open: false, port: 0, ttl: 120 }
@@ -37,6 +40,7 @@ function parseArgs(argv) {
     else if (a === '--ttl') opt.ttl = Number(next()) || 120
     else if (a === '--open') opt.open = true
     else if (a === '--serve') opt.serve = true
+    else if (a === '--detach') opt.detach = true
     else if (a === '--help' || a === '-h') opt.help = true
   }
   return opt
@@ -180,6 +184,9 @@ function serve(opt, src) {
   // 다른 세션에서 같은 보드를 열면 열려 있는 탭이 그 세션으로 넘어가게 한다.
   let focus = { id: '', n: 0 }
   let listCache = { at: 0, list: [], hidden: 0 }
+  // 이 PC 의 CPU · 메모리 · GPU. 자료를 가져갈 때만 재고, 아무도 보지 않으면 멈춘다.
+  const sys = createSampler()
+  process.on('exit', () => sys.stop())
 
   const refreshList = () => {
     if (Date.now() - listCache.at > 1500) {
@@ -224,7 +231,8 @@ function serve(opt, src) {
     const d0 = current(file)
     const s = proj ? `&s=${d0.session.id}` : ''
     const d = withSources(d0, (p, i) => `/img/${i}?k=${key}${s}`)
-    const out = { ...d, lan: lanAddress(), urls: d.urls.map(u => ({ ...u, alive: u.local ? alive.get(originOf(u.url)) : undefined })) }
+    sys.touch()
+    const out = { ...d, lan: lanAddress(), urls: d.urls.map(u => ({ ...u, alive: u.local ? alive.get(originOf(u.url)) : undefined })), sys: sys.snapshot() }
     if (!proj) return out
     // 꺼진 세션은 기록이 도구 호출에서 끊겼어도 작업 중이 아니다.
     const me = sessions().find(s => s.id === d.session.id)
@@ -345,6 +353,40 @@ function serve(opt, src) {
   setInterval(() => { if (Date.now() - lastHit > opt.ttl * 60000) process.exit(0) }, 30000)
 }
 
+// ---------- 세션과 떨어져 돌기 (--detach) ----------
+// Claude 의 백그라운드 작업으로 띄운 서버는 세션이 끝날 때 프로세스 트리째 같이 꺼진다.
+// 그래서 서버를 따로 떨어진 프로세스로 띄우고, 주소가 찍히면 옮겨 적은 뒤 이 프로세스는 바로 끝난다.
+// 부모가 먼저 끝나므로 서버는 셸의 프로세스 트리에서 빠지고, --ttl 동안 접속이 없을 때만 꺼진다.
+function detach(logName) {
+  const log = path.join(boardDir, 'servers', `${logName}.log`)
+  fs.mkdirSync(path.dirname(log), { recursive: true })
+  const fd = fs.openSync(log, 'w')
+  const args = process.argv.slice(2).filter(a => a !== '--detach')
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { detached: true, stdio: ['ignore', fd, fd], windowsHide: true })
+  fs.closeSync(fd)
+  child.unref()
+  let exited = null
+  child.on('exit', code => { exited = code ?? 1 })
+  child.on('error', err => { exited = 1; console.error(`보드를 띄우지 못했습니다: ${err.message}`) })
+  const started = Date.now()
+  return new Promise(resolve => {
+    const timer = setInterval(() => {
+      let text = ''
+      try { text = fs.readFileSync(log, 'utf8') } catch {}
+      // 서버는 주소 줄과 꺼지는 조건 줄을 찍는다. 이미 떠 있는 보드를 찾았으면 그 주소를 찍고 스스로 끝난다.
+      const ready = text.includes('보드: http') && text.includes('스스로 꺼집니다')
+      const timeout = Date.now() - started > 15000
+      if (!ready && exited === null && !timeout) return
+      clearInterval(timer)
+      if (text) process.stdout.write(text.endsWith('\n') ? text : text + '\n')
+      if (ready) console.log(`세션과 따로 도는 보드입니다 (프로세스 ${child.pid}). 세션이 끝나도 꺼지지 않습니다.`)
+      else if (exited === null) console.error(`보드가 15초 안에 뜨지 않았습니다. 기록: ${log}`)
+      process.exitCode = ready ? 0 : (exited ?? 1)
+      resolve()
+    }, 100)
+  })
+}
+
 // 프로젝트 보드: 같은 프로젝트 서버가 떠 있으면 그 주소를 알려 주고, 열린 탭이 있으면 이 세션으로 넘긴다.
 async function serveProject(opt) {
   const dirs = projectDirs({ project: opt.projectPath, session: opt.session })
@@ -367,6 +409,7 @@ async function serveProject(opt) {
     console.error(`이 프로젝트에서 세션을 찾지 못했습니다: ${dirs.join(', ')}`)
     process.exit(1)
   }
+  if (opt.detach) return detach(path.basename(serverFile(name), '.json'))
   serve(opt, { dirs, name })
 }
 
@@ -381,7 +424,7 @@ async function main() {
     console.error(`세션 기록을 찾지 못했습니다${opt.session ? ` (세션 ${opt.session})` : ''}. --transcript <파일> 로 직접 지정해 주세요. 찾은 위치: ${projectsDir}`)
     process.exit(1)
   }
-  if (opt.serve) return serve(opt, { file })
+  if (opt.serve) return opt.detach ? detach(`session-${path.basename(file, '.jsonl')}`) : serve(opt, { file })
   const data = buildData(file, opt)
   if (opt.format === 'json') { console.log(JSON.stringify(data, null, 2)); return }
   if (opt.format === 'text') { console.log(renderText(data)); return }

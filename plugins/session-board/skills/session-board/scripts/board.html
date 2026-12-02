@@ -217,6 +217,21 @@ button.chip:focus-visible { outline:1px solid var(--accent); }
 .mini i { display:block; height:100%; border-radius:2px; }
 .dot { flex:none; width:8px; height:8px; margin-top:7px; border-radius:50%; }
 .lim .bar { margin:4px 0 2px; }
+/* ===== PC 사용량: 제목 줄 오른쪽의 작은 숫자와 「PC 사용량」 탭 ===== */
+.sys { flex:none; display:flex; align-items:center; gap:2px; }
+.sys button { all:unset; display:inline-flex; align-items:baseline; gap:4px; padding:1px 6px; border-radius:5px; font-size:11px; color:var(--muted); white-space:nowrap; cursor:pointer; font-variant-numeric:tabular-nums; }
+.sys button:hover { background:var(--hover); color:var(--fg); }
+.sys button:focus-visible { outline:1px solid var(--accent); }
+.sys button b { font-weight:600; color:var(--fg); }
+.sys button.hot b { color:var(--warn); }
+@media (max-width:520px) { .sys button { gap:3px; padding:1px 3px; } }
+.meter .bar { margin:6px 0 2px; }
+.meter .num { min-width:56px; font-size:18px; font-weight:600; color:var(--strong); }
+.meter .num.hot { color:var(--warn); }
+.spark { display:block; width:100%; height:34px; margin:6px 0 2px; overflow:visible; }
+.spark .ln { fill:none; stroke-width:1.5; vector-effect:non-scaling-stroke; stroke-linejoin:round; }
+.spark .ar { opacity:.14; }
+.spark .gd { stroke:var(--line); stroke-width:1; vector-effect:non-scaling-stroke; stroke-dasharray:2 3; }
 
 /* ===== 에이전트 ===== */
 .ag .grow > b { font-weight:500; color:var(--strong); }
@@ -415,7 +430,7 @@ body.mini #slist .note + .sh { display:none; }
   <div id="grip" class="grip" role="separator" aria-orientation="vertical" aria-label="세션 목록 너비" tabindex="0"></div>
 </aside>
 <header class="top"><div class="wrap">
-  <div class="titlerow"><div class="title" id="title"></div><div class="state" id="state"></div></div>
+  <div class="titlerow"><div class="title" id="title"></div><div class="sys" id="sys" role="group" aria-label="PC 사용량" hidden></div><div class="state" id="state"></div></div>
   <nav>
     <div id="tabs" role="tablist" aria-label="보드 탭"></div>
     <button id="colbtn" type="button" title="보기 설정" aria-label="보기 설정" aria-haspopup="true" aria-expanded="false" aria-controls="menu"></button>
@@ -451,7 +466,9 @@ const PROJ = BOOT.project || null
 let SESS = D.sessions || [], focusSeen = (D.focus && D.focus.n) || 0
 // HIDDEN: 이 프로젝트에서 목록에서 뺀 닫힌 세션 수 (되돌리기 단추에 씀).
 let HIDDEN = D.hidden || 0
-delete D.sessions; delete D.focus; delete D.hidden
+// SYS: 이 PC 의 CPU · 메모리 · GPU (실시간 보드만). 2초마다 바뀌므로 세션 자료와 따로 두고 그 부분만 다시 그린다.
+let SYS = D.sys || null
+delete D.sessions; delete D.focus; delete D.hidden; delete D.sys
 if (PROJ) document.body.classList.add('proj')
 const $ = id => document.getElementById(id)
 // 글은 모두 텍스트 노드로 넣는다 (HTML 문자열을 만들지 않는다)
@@ -491,6 +508,8 @@ const ICON = {
   images: "M216,40H72A16,16,0,0,0,56,56V72H40A16,16,0,0,0,24,88V200a16,16,0,0,0,16,16H184a16,16,0,0,0,16-16V184h16a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40ZM172,72a12,12,0,1,1-12,12A12,12,0,0,1,172,72Zm12,128H40V88H56v80a16,16,0,0,0,16,16H184Zm32-32H72V120.69l30.34-30.35a8,8,0,0,1,11.32,0L163.31,140,189,114.34a8,8,0,0,1,11.31,0L216,130.07V168Z",
   urls: "M128,24h0A104,104,0,1,0,232,128,104.12,104.12,0,0,0,128,24Zm87.62,96H175.79C174,83.49,159.94,57.67,148.41,42.4A88.19,88.19,0,0,1,215.63,120ZM96.23,136h63.54c-2.31,41.61-22.23,67.11-31.77,77C118.45,203.1,98.54,177.6,96.23,136Zm0-16C98.54,78.39,118.46,52.89,128,43c9.55,9.93,29.46,35.43,31.77,77Zm52.18,93.6c11.53-15.27,25.56-41.09,27.38-77.6h39.84A88.19,88.19,0,0,1,148.41,213.6Z",
   files: "M213.66,82.34l-56-56A8,8,0,0,0,152,24H56A16,16,0,0,0,40,40V216a16,16,0,0,0,16,16H200a16,16,0,0,0,16-16V88A8,8,0,0,0,213.66,82.34ZM160,176H96a8,8,0,0,1,0-16h64a8,8,0,0,1,0,16Zm0-32H96a8,8,0,0,1,0-16h64a8,8,0,0,1,0,16Zm-8-56V44l44,44Z",
+  // PC 사용량: 칩 모양 (직접 그림)
+  pc: "M88,32h16V64H88Zm32,0h16V64H120Zm32,0h16V64H152ZM88,192h16v32H88Zm32,0h16v32H120Zm32,0h16v32H152ZM32,88H64v16H32Zm0,32H64v16H32Zm0,32H64v16H32ZM192,88h32v16H192Zm0,32h32v16H192Zm0,32h32v16H192ZM64,64H192V192H64ZM96,96V160h64V96Zm16,16h32v32H112Z",
   settings: "M32,80a8,8,0,0,1,8-8H77.17a28,28,0,0,1,53.66,0H216a8,8,0,0,1,0,16H130.83a28,28,0,0,1-53.66,0H40A8,8,0,0,1,32,80Zm184,88H194.83a28,28,0,0,0-53.66,0H40a8,8,0,0,0,0,16H141.17a28,28,0,0,0,53.66,0H216a8,8,0,0,0,0-16Z",
   grip: "M192,16H64A16,16,0,0,0,48,32V224a16,16,0,0,0,16,16H192a16,16,0,0,0,16-16V32A16,16,0,0,0,192,16ZM100,200a12,12,0,1,1,12-12A12,12,0,0,1,100,200Zm0-60a12,12,0,1,1,12-12A12,12,0,0,1,100,140Zm0-60a12,12,0,1,1,12-12A12,12,0,0,1,100,80Zm56,120a12,12,0,1,1,12-12A12,12,0,0,1,156,200Zm0-60a12,12,0,1,1,12-12A12,12,0,0,1,156,140Zm0-60a12,12,0,1,1,12-12A12,12,0,0,1,156,80Z",
 }
@@ -894,8 +913,65 @@ P.files = () => {
   return w
 }
 
+// ---- PC 사용량 ----
+const GB = b => (Number(b || 0) / 1073741824).toFixed(1)
+const HOT = 85
+const pctText = v => v == null ? '-' : Math.round(v) + '%'
+const memPct = () => SYS && SYS.mem.total ? SYS.mem.used / SYS.mem.total * 100 : null
+// 최근 값들을 작은 꺾은선으로. 세로는 0~100%, 가로는 3분(점 90개)에 맞춘다.
+function spark(vals, col) {
+  const n = Math.max(2, SYS && SYS.hist ? 90 : vals.length), s = svg('svg', { class: 'spark', viewBox: '0 0 ' + (n - 1) + ' 100', preserveAspectRatio: 'none', 'aria-hidden': 'true' })
+  s.append(svg('line', { class: 'gd', x1: 0, y1: 50, x2: n - 1, y2: 50 }))
+  const off = n - vals.length, pts = []
+  vals.forEach((v, i) => { if (v != null) pts.push((off + i) + ',' + (100 - Math.max(0, Math.min(100, v))).toFixed(1)) })
+  if (pts.length > 1) {
+    const first = pts[0].split(',')[0], last = pts[pts.length - 1].split(',')[0]
+    s.append(svg('polygon', { class: 'ar', points: first + ',100 ' + pts.join(' ') + ' ' + last + ',100', style: 'fill:' + col }))
+    s.append(svg('polyline', { class: 'ln', points: pts.join(' '), style: 'stroke:' + col }))
+  }
+  return s
+}
+const meter = (name, pct, memo, hist, col) => el('div', 'row meter',
+  el('span', 'grow', el('span', '', name), bar(pct || 0, pct >= HOT ? 'warn' : ''), hist && hist.length > 1 ? spark(hist, col) : null, memo ? el('span', 'memo', memo) : null),
+  el('span', 'num' + (pct >= HOT ? ' hot' : ''), pctText(pct)))
+P.pc = () => {
+  if (!SYS) return empty('pc', '실시간 보드에서만 보여요.')
+  const w = el('div'), card = el('div', 'card list'), x = SYS, mp = memPct()
+  card.append(meter('CPU', x.cpu.pct, [x.cpu.name, x.cpu.threads ? x.cpu.threads + '스레드' : ''].filter(Boolean).join(' · '), x.hist.cpu, 'var(--c-blue)'))
+  card.append(meter('메모리', mp, GB(x.mem.used) + ' / ' + GB(x.mem.total) + ' GB 사용 · ' + GB(x.mem.total - x.mem.used) + ' GB 남음', x.hist.mem, 'var(--c-purple)'))
+  const many = x.gpu.length > 1
+  for (const g of x.gpu) {
+    const tag = many ? ' ' + g.index : ''
+    card.append(meter('GPU' + tag, g.pct, [g.name, g.temp != null ? g.temp + '°C' : ''].filter(Boolean).join(' · '), g.hist.pct, 'var(--c-green)'))
+    if (g.memTotal) card.append(meter('GPU 메모리' + tag, g.memUsed != null ? g.memUsed / g.memTotal * 100 : null, g.memUsed != null ? GB(g.memUsed) + ' / ' + GB(g.memTotal) + ' GB 사용' : GB(g.memTotal) + ' GB', g.hist.mem, 'var(--c-orange)'))
+  }
+  if (!x.gpu.length) card.append(el('div', 'row', el('span', 'grow muted', x.gpuNote || 'GPU 를 읽는 중이에요.')))
+  w.append(card, el('p', 'muted small', '보드를 보는 동안 ' + Math.round((x.step || 2000) / 1000) + '초마다 재요. 그래프는 최근 3분이고, 가운데 점선이 50%예요.' + (x.at ? ' 마지막 측정 ' + clock(x.at) : '')))
+  return w
+}
+// 제목 줄 오른쪽 숫자. 누르면 「PC 사용량」 탭으로 간다.
+let sysSig = ''
+function drawSys() {
+  const box = $('sys')
+  if (!LIVE || !SYS) { box.hidden = true; return }
+  const g = SYS.gpu[0], items = [['CPU', SYS.cpu.pct], ['메모리', memPct()]]
+  if (g) items.push(['GPU', g.pct])
+  const s = items.map(i => i[0] + Math.round(i[1] == null ? -1 : i[1])).join('|')
+  if (s !== sysSig) {
+    sysSig = s
+    box.replaceChildren(...items.map(([name, v]) => {
+      const b = el('button', v >= HOT ? 'hot' : '', el('span', 'sl', name), el('b', '', pctText(v)))
+      b.type = 'button'; b.title = name + ' ' + pctText(v) + ' · 누르면 PC 사용량 탭'
+      b.onclick = () => pick('pc')
+      return b
+    }))
+    box.hidden = false
+  }
+  if (active === 'pc' && !selecting()) $('pane').replaceChildren(P.pc())
+}
+
 // ---- 탭 줄과 설정 ----
-const TABS = [['board', '진행판'], ['reports', '결과보고'], ['context', '컨텍스트'], ['agents', '에이전트'], ['codex', '코덱스'], ['images', '결과물'], ['urls', '주소'], ['files', '바뀐 파일']]
+const TABS = [['board', '진행판'], ['reports', '결과보고'], ['context', '컨텍스트'], ['agents', '에이전트'], ['codex', '코덱스'], ['images', '결과물'], ['urls', '주소'], ['files', '바뀐 파일']].concat(LIVE ? [['pc', 'PC 사용량']] : [])
 const NAME = Object.fromEntries(TABS)
 const ALERT = new Set(['reports', 'agents', 'codex'])
 const prefKey = () => 'sb:tabs:' + D.session.id
@@ -917,6 +993,7 @@ function counts() {
     images: D.images.length || '',
     urls: D.urls.filter(u => u.local && u.alive === true).length || '',
     files: D.files.length || '',
+    pc: '',
   }
 }
 let tabSig = ''
@@ -1431,6 +1508,8 @@ if (PROJ) {
 let sig = JSON.stringify({ ...D, generated: '' }), wasBusy = D.session.busy, prevBusy = new Map(SESS.map(s => [s.id, s.busy])), seq = 0
 // 새 자료를 받아 그린다. 다른 세션으로 넘어왔으면 펼침과 읽음 표시를 그 세션 것으로 바꾼다.
 function take(next) {
+  // PC 사용량은 2초마다 바뀌므로 비교에서 빼고 그 부분만 다시 그린다.
+  if (next.sys !== undefined) { SYS = next.sys; delete next.sys; drawSys() }
   if (PROJ) {
     const list = next.sessions || SESS, f = next.focus
     if (typeof next.hidden === 'number') HIDDEN = next.hidden
@@ -1476,6 +1555,7 @@ setInterval(() => { draw(); drawSide() }, 60000)
 loadRead()
 draw()
 drawSide()
+drawSys()
 </script>
 </body>
 </html>
